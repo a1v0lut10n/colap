@@ -223,14 +223,14 @@ Add `colap` to your Rust project:
 
 ```toml
 [dependencies]
-colap = { version = "0.5", default-features = false }
+colap = { version = "0.6", default-features = false }
 ```
 
 With the default features off you get the library: the fence scanner,
 the parser, the model, `check`, `fmt`, the highlighter and schemas,
 with `regex` and `chrono` as its only dependencies. Two
 features add the rest, and both are on by default so that
-`cargo install colap` and a plain `colap = "0.5"` are unchanged:
+`cargo install colap` and a plain `colap = "0.6"` are unchanged:
 
 | Feature | Adds | Dependencies |
 |---|---|---|
