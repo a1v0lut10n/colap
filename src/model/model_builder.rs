@@ -29,7 +29,8 @@ use crate::highlight::{TokenKind, cola_tokens};
 use crate::model::config_model::{Comments, ConfigModel, ConfigValue, ModelError, NodeId};
 use crate::model::literal;
 use crate::model::source_location::SourceLocation;
-use crate::parser::cola_actions::{Cola, Entity, Field, FieldValue, Item, List, Scalar};
+use crate::parser::ast::{Entity, Field, FieldValue, Item, List, Scalar, Span};
+use crate::parser::{Lines, offset_in};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,31 @@ pub struct ModelBuilder {
     path: Option<PathBuf>,
     line_offset: u32,
     errors: Vec<Error>,
+}
+
+/// The block being added: its text, which the tree borrows from, and
+/// where its lines start, to turn the tree's byte offsets into lines
+/// and columns.
+struct Block<'a> {
+    body: &'a str,
+    lines: Lines,
+}
+
+impl Block<'_> {
+    fn pos(&self, offset: u32) -> Pos {
+        let (line, column) = self.lines.position(offset as usize);
+        (line, column as usize)
+    }
+
+    /// Where a node starts and ends.
+    fn span(&self, span: Span) -> (Pos, Pos) {
+        (self.pos(span.start), self.pos(span.end))
+    }
+
+    /// Where a piece of the block's text ends.
+    fn end_of(&self, text: &str) -> Pos {
+        self.pos((offset_in(self.body, text) + text.len()) as u32)
+    }
 }
 
 impl Default for ModelBuilder {
@@ -108,20 +134,6 @@ impl Pending {
     }
 }
 
-/// A rustemo position as (line, column); rustemo's lexer always fills
-/// both in, so a missing one reads as zero rather than being an error.
-fn line_column(pos: &rustemo::Position) -> Pos {
-    (pos.line().unwrap_or(0) as u32, pos.column().unwrap_or(0))
-}
-
-/// The span of an AST node within the block body.
-fn span(loc: Option<&rustemo::SourceSpan>) -> (Pos, Pos) {
-    let Some(loc) = loc else {
-        return ((0, 0), (0, 0));
-    };
-    (line_column(&loc.start), line_column(&loc.end))
-}
-
 impl ModelBuilder {
     /// Start an empty model; `path` is recorded on every location.
     pub fn new(path: Option<&Path>) -> Self {
@@ -134,23 +146,27 @@ impl ModelBuilder {
     }
 
     /// Add the entities of one parsed block. `body` is the text the
-    /// AST was parsed from, read again for its comments. `line_offset`
+    /// tree was parsed from (the tree borrows from it): it gives the
+    /// tree's offsets their lines and columns, and is read again for
+    /// its comments. `line_offset`
     /// is the number of file lines above the block body's first line,
     /// so a body line `n` is file line `n + line_offset`. Problems are
     /// recorded, not returned; see [`ModelBuilder::finish`].
-    pub fn add_block(&mut self, cola: &Cola, body: &str, line_offset: u32) {
+    pub fn add_block(&mut self, cola: &[Entity], body: &str, line_offset: u32) {
         self.line_offset = line_offset;
         let root_id = self.model.root_id();
+        let block = Block {
+            body,
+            lines: Lines::new(body),
+        };
         let mut pending = Pending::scan(body);
         // What a trailing comment would attach to: the last item that
         // ended, and where it ended.
         let mut prev: Option<(Target, Pos)> = None;
-        if let Some(entities) = cola {
-            for entity in entities {
-                let (start, _) = span(entity_location(entity));
-                let leading = self.settle(pending.before(start), prev, None);
-                prev = self.process_entity(root_id, entity, &mut pending, leading);
-            }
+        for entity in cola {
+            let (start, _) = block.span(entity_span(entity));
+            let leading = self.settle(pending.before(start), prev, None);
+            prev = self.process_entity(&block, root_id, entity, &mut pending, leading);
         }
         let at_end = self.settle(pending.rest(), prev, None);
         self.push_leading(Target::Close(root_id), at_end);
@@ -208,27 +224,27 @@ impl ModelBuilder {
         }
     }
 
-    /// Convert a single parsed block to a ConfigModel, with locations
-    /// relative to that block and no comments. The incremental API
-    /// above is the one to use for literate files; see also
-    /// [`crate::parse_str`].
-    pub fn build_config_model(cola: &Cola) -> Result<ConfigModel, Error> {
+    /// Convert a single block to a ConfigModel, with locations
+    /// relative to that block. The incremental API above is the one to
+    /// use for literate files; see also [`crate::parse_str`].
+    pub fn build_config_model(body: &str) -> Result<ConfigModel, Error> {
         let mut builder = Self::new(None);
-        builder.add_block(cola, "", 0);
+        match crate::parser::parse(body) {
+            Ok(cola) => builder.add_block(&cola, body, 0),
+            Err(error) => builder.record(Error::from_syntax(error, None, 0)),
+        }
         builder.finish()
     }
 
-    /// A rustemo span lifted to the file's coordinates.
-    fn location(&self, loc: Option<&rustemo::SourceSpan>) -> Option<SourceLocation> {
-        let loc = loc?;
-        let ((start_line, start_column), (end_line, end_column)) = span(Some(loc));
-        let (start_column, end_column) = (start_column as u32, end_column as u32);
+    /// A span of the block lifted to the file's coordinates.
+    fn location(&self, block: &Block, span: Span) -> Option<SourceLocation> {
+        let ((start_line, start_column), (end_line, end_column)) = block.span(span);
         Some(SourceLocation {
             file_path: self.path.clone().unwrap_or_default(),
             start_line: start_line + self.line_offset,
-            start_column,
+            start_column: start_column as u32,
             end_line: end_line + self.line_offset,
-            end_column,
+            end_column: end_column as u32,
         })
     }
 
@@ -301,6 +317,7 @@ impl ModelBuilder {
     /// are dropped with it.
     fn process_entity(
         &mut self,
+        block: &Block,
         parent_id: NodeId,
         entity: &Entity,
         pending: &mut Pending,
@@ -308,21 +325,21 @@ impl ModelBuilder {
     ) -> Option<(Target, Pos)> {
         let (entity_name, plural_name, location, header_end, definition) = match entity {
             Entity::SingularEntity(singular) => (
-                singular.identifier.as_ref().trim(),
+                singular.identifier,
                 None,
-                self.location(singular.span.as_ref()),
-                span(singular.identifier.span.as_ref()).1,
+                self.location(block, singular.span),
+                block.end_of(singular.identifier),
                 &singular.entity_definition,
             ),
             Entity::PluralEntity(plural) => (
-                plural.identifier_1.as_ref().trim(),
-                Some(plural.identifier_3.as_ref().trim()),
-                self.location(plural.span.as_ref()),
-                span(plural.identifier_3.span.as_ref()).1,
+                plural.identifier_1,
+                Some(plural.identifier_2),
+                self.location(block, plural.span),
+                block.end_of(plural.identifier_2),
                 &plural.entity_definition,
             ),
         };
-        let (_, end) = span(entity_location(entity));
+        let (_, end) = block.span(entity_span(entity));
 
         let entity_id = match self
             .model
@@ -341,17 +358,19 @@ impl ModelBuilder {
 
         let header = Some((Target::Header(entity_id), header_end));
         let mut prev: Option<(Target, Pos)> = None;
-        for item in definition.iter().flatten() {
-            let (start, item_end) = span(item_location(item));
+        for item in definition {
+            let (start, item_end) = block.span(item_span(item));
             let leading = self.settle(pending.before(start), prev, header);
             prev = match item {
-                Item::Field1(field) | Item::Field2(field) => {
-                    self.add_field_to_entity(entity_id, field).map(|index| {
+                Item::Field(field) | Item::FieldComma(field) => self
+                    .add_field_to_entity(block, entity_id, field)
+                    .map(|index| {
                         self.push_leading(Target::Field(entity_id, index), leading);
                         (Target::Field(entity_id, index), item_end)
-                    })
+                    }),
+                Item::Entity(entity) => {
+                    self.process_entity(block, entity_id, entity, pending, leading)
                 }
-                Item::Entity(entity) => self.process_entity(entity_id, entity, pending, leading),
             };
         }
         let before_close = self.settle(pending.before(end), prev, header);
@@ -360,9 +379,14 @@ impl ModelBuilder {
     }
 
     /// Add a field to an entity in the model; its index when added.
-    fn add_field_to_entity(&mut self, entity_id: NodeId, field: &Field) -> Option<usize> {
-        let field_name = field.identifier.as_ref().trim().to_string();
-        let location = self.location(field.span.as_ref());
+    fn add_field_to_entity(
+        &mut self,
+        block: &Block,
+        entity_id: NodeId,
+        field: &Field,
+    ) -> Option<usize> {
+        let field_name = field.identifier.to_string();
+        let location = self.location(block, field.span);
         let field_value = match Self::convert_field_value(&field.field_value) {
             Ok(value) => value,
             Err(message) => {
@@ -389,13 +413,7 @@ impl ModelBuilder {
     fn convert_field_value(field_value: &FieldValue) -> Result<ConfigValue, String> {
         match field_value {
             FieldValue::Scalar(scalar) => Self::convert_scalar(scalar),
-            FieldValue::List(List::Scalar0(items)) => items
-                .iter()
-                .flatten()
-                .map(Self::convert_scalar)
-                .collect::<Result<Vec<_>, _>>()
-                .map(ConfigValue::List),
-            FieldValue::List(List::Scalar1(items)) => items
+            FieldValue::List(List::Plain(items) | List::TrailingComma(items)) => items
                 .iter()
                 .map(Self::convert_scalar)
                 .collect::<Result<Vec<_>, _>>()
@@ -406,34 +424,30 @@ impl ModelBuilder {
     fn convert_scalar(scalar: &Scalar) -> Result<ConfigValue, String> {
         match scalar {
             Scalar::QuotedStringDouble(s) | Scalar::QuotedStringSingle(s) => {
-                let raw = s.as_ref().trim();
-                literal::decode_quoted(&raw[1..raw.len() - 1]).map(ConfigValue::String)
+                literal::decode_quoted(&s[1..s.len() - 1]).map(ConfigValue::String)
             }
-            Scalar::BlockString(s) => {
-                let raw = s.as_ref().trim();
-                Ok(ConfigValue::String(literal::decode_block(
-                    &raw[3..raw.len() - 3],
-                )))
-            }
-            Scalar::Number(n) => literal::parse_number(n.as_ref().trim()),
+            Scalar::BlockString(s) => Ok(ConfigValue::String(literal::decode_block(
+                &s[3..s.len() - 3],
+            ))),
+            Scalar::Number(n) => literal::parse_number(n),
             Scalar::BooleanTrue => Ok(ConfigValue::Boolean(true)),
             Scalar::BooleanFalse => Ok(ConfigValue::Boolean(false)),
-            Scalar::Reference(r) => Ok(ConfigValue::Reference(r.as_ref().trim()[1..].to_string())),
-            Scalar::Identifier(i) => Ok(ConfigValue::Symbol(i.as_ref().trim().to_string())),
+            Scalar::Reference(r) => Ok(ConfigValue::Reference(r[1..].to_string())),
+            Scalar::Identifier(i) => Ok(ConfigValue::Symbol(i.to_string())),
         }
     }
 }
 
-fn entity_location(entity: &Entity) -> Option<&rustemo::SourceSpan> {
+fn entity_span(entity: &Entity) -> Span {
     match entity {
-        Entity::SingularEntity(s) => s.span.as_ref(),
-        Entity::PluralEntity(p) => p.span.as_ref(),
+        Entity::SingularEntity(s) => s.span,
+        Entity::PluralEntity(p) => p.span,
     }
 }
 
-fn item_location(item: &Item) -> Option<&rustemo::SourceSpan> {
+fn item_span(item: &Item) -> Span {
     match item {
-        Item::Field1(f) | Item::Field2(f) => f.span.as_ref(),
-        Item::Entity(e) => entity_location(e),
+        Item::Field(f) | Item::FieldComma(f) => f.span,
+        Item::Entity(e) => entity_span(e),
     }
 }

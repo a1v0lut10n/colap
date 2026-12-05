@@ -39,35 +39,19 @@ pub enum Error {
 }
 
 impl Error {
-    /// Lift a rustemo parse error on a fence body to the file's own
+    /// Lift a syntax error in a fence body to the file's own
     /// coordinates. `line_offset` is the number of file lines above
     /// the body's first line.
-    pub(crate) fn from_rustemo(err: rustemo::Error, path: Option<&Path>, line_offset: u32) -> Self {
-        match err {
-            rustemo::Error::ParseError(parse) => {
-                let (line, column) = parse
-                    .span
-                    .map(|span| {
-                        (
-                            span.start.line().unwrap_or(1) as u32,
-                            span.start.column().unwrap_or(0) as u32,
-                        )
-                    })
-                    .unwrap_or((1, 0));
-                Error::Parse {
-                    path: path.map(Path::to_path_buf),
-                    line: line + line_offset,
-                    column: column + 1,
-                    // The verdict alone: the span already says where, and
-                    // rustemo's own report (an excerpt with the span marked)
-                    // is `Display` on the error, not its message.
-                    message: parse.message.trim().to_string(),
-                }
-            }
-            rustemo::Error::IOError(source) => Error::Io {
-                path: path.map(Path::to_path_buf).unwrap_or_default(),
-                source,
-            },
+    pub(crate) fn from_syntax(
+        error: crate::parser::SyntaxError,
+        path: Option<&Path>,
+        line_offset: u32,
+    ) -> Self {
+        Error::Parse {
+            path: path.map(Path::to_path_buf),
+            line: error.line + line_offset,
+            column: error.column + 1,
+            message: error.message,
         }
     }
 

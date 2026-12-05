@@ -1,91 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::fs;
-use std::io;
-use std::path::Path;
+//! Generates the parser of cola from its grammar, with grammr.
+//!
+//! `src/grammar/cola.grammr` is the one grammar. The parser grammr
+//! makes of it is one self-contained source file, written to `OUT_DIR`
+//! and included by `src/parser/mod.rs`; nothing generated is checked
+//! in, and a change to the grammar needs nothing but a build.
+
+use std::path::PathBuf;
 use std::process::exit;
 
-// Copy a file from src to dest, creating parent directories as needed
-fn copy_file(src: &Path, dest: &Path) -> io::Result<u64> {
-    // Create parent directories if they don't exist
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::copy(src, dest)
-}
-
 fn main() {
-    // Delete generated files before regenerating
-    let actions_paths = [
-        Path::new("src/parser/cola_actions.rs"),
-        Path::new("src/grammar/cola_actions.rs"),
-    ];
-    let cola_paths = [
-        Path::new("src/parser/cola.rs"),
-        Path::new("src/grammar/cola.rs"),
-    ];
-
-    // Clean up any existing files
-    for path in actions_paths.iter().chain(cola_paths.iter()) {
-        if path.exists()
-            && let Err(e) = fs::remove_file(path)
-        {
-            eprintln!("Failed to delete {}: {e}", path.display());
+    let grammar = "src/grammar/cola.grammr";
+    println!("cargo:rerun-if-changed={grammar}");
+    println!("cargo:rerun-if-changed=build.rs");
+    let text = match std::fs::read_to_string(grammar) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{grammar}: {error}");
             exit(1);
         }
-    }
-
-    // src/grammar/cola.rustemo is the one grammar. rustemo generates
-    // the parser and actions next to it; they are then moved under
-    // src/parser so the grammar directory holds only the grammar.
-    let mut settings = rustemo_compiler::Settings::new();
-    settings = settings.in_source_tree();
-    settings = settings.builder_loc_info(true);
-
-    if let Err(e) = settings.process_grammar(Path::new("src/grammar/cola.rustemo")) {
-        eprintln!("{e}");
-        exit(1);
-    }
-
-    // Move generated files to parser directory
-    if let Err(e) = copy_file(
-        Path::new("src/grammar/cola.rs"),
-        Path::new("src/parser/cola.rs"),
-    ) {
-        eprintln!("Failed to move cola.rs: {e}");
-        exit(1);
-    }
-
-    if let Err(e) = copy_file(
-        Path::new("src/grammar/cola_actions.rs"),
-        Path::new("src/parser/cola_actions.rs"),
-    ) {
-        eprintln!("Failed to move cola_actions.rs: {e}");
-        exit(1);
-    }
-
-    // The generated files are committed in-tree, and every build
-    // regenerates them — unformatted. Format them here (best effort:
-    // rustfmt may be absent on a minimal toolchain) so the working
-    // tree stays stable and `cargo fmt --all -- --check` holds.
-    let _ = std::process::Command::new("rustfmt")
-        .args([
-            "--edition",
-            "2024",
-            "src/parser/cola.rs",
-            "src/parser/cola_actions.rs",
-        ])
-        .status();
-
-    // Clean up the original files
-    for path in [
-        Path::new("src/grammar/cola.rs"),
-        Path::new("src/grammar/cola_actions.rs"),
-    ] {
-        if let Err(e) = fs::remove_file(path) {
-            eprintln!("Failed to remove {}: {e}", path.display());
+    };
+    let parser = match grammr::generate::generate(&text) {
+        Ok(parser) => parser,
+        Err(error) => {
+            eprintln!("{grammar}: {error}");
             exit(1);
         }
+    };
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
+    if let Err(error) = std::fs::write(out.join("cola.rs"), parser) {
+        eprintln!("the parser of cola: {error}");
+        exit(1);
     }
-
-    println!("cargo:rerun-if-changed=src/grammar/cola.rustemo");
 }

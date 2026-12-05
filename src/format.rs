@@ -10,8 +10,7 @@
 
 use crate::error::Error;
 use crate::model::model_builder::ModelBuilder;
-use crate::{literate, parser::cola};
-use rustemo::Parser as _;
+use crate::{literate, parser};
 use std::path::Path;
 
 /// The result of formatting: the new text, and the 1-based line of
@@ -32,9 +31,7 @@ impl Formatted {
 /// are not resolved here: they may point into another block, and the
 /// whole document was checked before any block is formatted.
 fn canonical_body(body: &str, path: Option<&Path>, line_offset: u32) -> Result<String, Error> {
-    let ast = cola::ColaParser::new()
-        .parse(body)
-        .map_err(|e| Error::from_rustemo(e, path, line_offset))?;
+    let ast = parser::parse(body).map_err(|e| Error::from_syntax(e, path, line_offset))?;
     let mut builder = ModelBuilder::new(path);
     builder.add_block(&ast, body, line_offset);
     Ok(builder.finish_block()?.to_cola())

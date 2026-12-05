@@ -14,7 +14,6 @@
 //! Run with `cargo bench --bench scale`; `COLAP_BENCH_ROUNDS` sets the
 //! number of timed rounds per size (default 5, the best one counts).
 
-use colap::rustemo::Parser as _;
 use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -115,13 +114,12 @@ fn breakdown(text: &str) {
     let start = Instant::now();
     let scan = colap::literate::scan(text);
     let scanned = start.elapsed();
-    let parser = colap::cola::ColaParser::new();
     let mut parsing = Duration::ZERO;
     let mut building = Duration::ZERO;
     let mut builder = colap::ModelBuilder::new(None);
     for block in scan.cola_blocks() {
         let start = Instant::now();
-        let ast = parser.parse(&block.body);
+        let ast = colap::parser::parse(&block.body);
         parsing += start.elapsed();
         if let Ok(ast) = ast {
             let start = Instant::now();

@@ -69,13 +69,6 @@ fn cli() -> Command {
     let cmd = Command::new("colap")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Validate cola files and generate typed Rust APIs from them")
-        .arg(
-            Arg::new("trace")
-                .long("trace")
-                .global(true)
-                .action(ArgAction::SetTrue)
-                .help("Print the parser's debug trace (debug builds only)"),
-        )
         .subcommand(
             Command::new("check")
                 .about("Validate files and report every finding; writes nothing")
@@ -126,27 +119,10 @@ fn cli() -> Command {
     generate_args(cmd)
 }
 
-/// rustemo's trace (debug builds only) is off unless `RUSTEMO_TRACE`
-/// is set, and it reads the variable on every call. `--trace` sets it;
-/// without the flag the environment is left as the caller had it, so
-/// an exported `RUSTEMO_TRACE` still works.
-fn set_trace(on: bool) {
-    if !on {
-        return;
-    }
-    // SAFETY: called from `main` before any other thread exists, which
-    // is the condition under which changing the process environment is
-    // sound.
-    unsafe {
-        std::env::set_var("RUSTEMO_TRACE", "1");
-    }
-}
-
 fn main() -> ExitCode {
     env_logger::init();
     // Usage errors exit with 2 here, clap's own convention.
     let matches = cli().get_matches();
-    set_trace(matches.get_flag("trace"));
 
     match matches.subcommand() {
         Some(("check", m)) => check(m),

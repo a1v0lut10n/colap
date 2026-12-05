@@ -8,11 +8,8 @@
 //! with the `NAME-*.md` documents validated against it.
 use colap::highlight::{LineState, TokenKind, line_tokens};
 use colap::literate::scan;
-use colap::parser::cola::ColaParser;
-use colap::parser::cola_actions::{
-    Cola, Entity, EntityDefinition, Field, FieldValue, Item, List, Scalar,
-};
-use colap::rustemo::{Parser as _, ValSpan};
+use colap::parser::ast::{Entity, Field, FieldValue, Item, List, Scalar};
+use colap::parser::{Lines, offset_in, parse};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -139,6 +136,9 @@ fn is_keyword(text: &str) -> bool {
 }
 
 struct Walk<'a> {
+    /// The block's text, which the tree borrows from.
+    text: &'a str,
+    lines: Lines,
     body: Vec<&'a str>,
     offset: u32,
     terms: BTreeSet<Term>,
@@ -147,14 +147,11 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn term(&mut self, v: &ValSpan<String>, kind: &'static str) {
-        let loc = v.span.expect("terminals carry spans");
-        let lc = |p: &colap::rustemo::Position| {
-            let line = p.line().expect("lexer positions are line-based") as u32;
-            let column = p.column().expect("lexer positions are line-based");
-            (line, column)
-        };
-        let ((line, start), (end_line, end)) = (lc(&loc.start), lc(&loc.end));
+    fn term(&mut self, v: &str, kind: &'static str) {
+        let at = offset_in(self.text, v);
+        let (line, start) = self.lines.position(at);
+        let (end_line, end) = self.lines.position(at + v.len());
+        let (start, end) = (start as usize, end as usize);
         if end_line != line {
             for l in line..=end_line {
                 self.skip.insert(l + self.offset);
@@ -164,10 +161,10 @@ impl Walk<'_> {
         let text = self.body[line as usize - 1];
         assert_eq!(
             &text[start..end],
-            v.as_ref(),
-            "rustemo location does not match the text on line {line}"
+            v,
+            "the location does not match the text on line {line}"
         );
-        if !is_keyword(v.as_ref()) {
+        if !is_keyword(v) {
             self.terms.insert((line + self.offset, start, end, kind));
         }
     }
@@ -175,34 +172,33 @@ impl Walk<'_> {
     fn entity(&mut self, e: &Entity) {
         match e {
             Entity::SingularEntity(s) => {
-                self.term(&s.identifier, "Identifier");
+                self.term(s.identifier, "Identifier");
                 self.definition(&s.entity_definition);
             }
             Entity::PluralEntity(p) => {
-                self.term(&p.identifier_1, "Identifier");
-                self.term(&p.identifier_3, "Identifier");
+                self.term(p.identifier_1, "Identifier");
+                self.term(p.identifier_2, "Identifier");
                 self.definition(&p.entity_definition);
             }
         }
     }
 
-    fn definition(&mut self, d: &EntityDefinition) {
-        for item in d.iter().flatten() {
+    fn definition(&mut self, d: &[Item]) {
+        for item in d {
             match item {
-                Item::Field1(f) | Item::Field2(f) => self.field(f),
+                Item::Field(f) | Item::FieldComma(f) => self.field(f),
                 Item::Entity(e) => self.entity(e),
             }
         }
     }
 
     fn field(&mut self, f: &Field) {
-        self.term(&f.identifier, "Identifier");
+        self.term(f.identifier, "Identifier");
         match &f.field_value {
             FieldValue::Scalar(s) => self.scalar(s),
-            FieldValue::List(List::Scalar0(items)) => {
-                items.iter().flatten().for_each(|s| self.scalar(s))
+            FieldValue::List(List::Plain(items) | List::TrailingComma(items)) => {
+                items.iter().for_each(|s| self.scalar(s))
             }
-            FieldValue::List(List::Scalar1(items)) => items.iter().for_each(|s| self.scalar(s)),
         }
     }
 
@@ -224,7 +220,7 @@ fn parser_terms(text: &str) -> (BTreeSet<Term>, BTreeSet<u32>) {
     let mut terms = BTreeSet::new();
     let mut skip = BTreeSet::new();
     for block in scan(text).cola_blocks() {
-        let Ok(ast): Result<Cola, _> = ColaParser::new().parse(&block.body) else {
+        let Ok(ast) = parse(&block.body) else {
             // An invalid block has no terminals to compare: leave its
             // lines out on the highlighter's side too.
             let lines = block.body.split_inclusive('\n').count() as u32;
@@ -232,15 +228,15 @@ fn parser_terms(text: &str) -> (BTreeSet<Term>, BTreeSet<u32>) {
             continue;
         };
         let mut walk = Walk {
+            text: &block.body,
+            lines: Lines::new(&block.body),
             body: block.body.split_inclusive('\n').collect(),
             offset: block.body_line() - 1,
             terms: BTreeSet::new(),
             skip: BTreeSet::new(),
         };
-        if let Some(entities) = &ast {
-            for e in entities {
-                walk.entity(e);
-            }
+        for e in &ast {
+            walk.entity(e);
         }
         terms.extend(walk.terms);
         skip.extend(walk.skip);
