@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `colap` binary: exit codes, message lines, output formats, the
-//! trace default. Runs the built executable on the fixtures.
+//! The `colap` binary: exit codes, message lines, output formats. Runs the built executable on the fixtures.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn colap(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_colap"))
         .args(args)
-        .env_remove("RUSTEMO_TRACE")
         .output()
         .expect("run colap")
 }
@@ -35,7 +33,7 @@ fn check_a_clean_file_is_silent_and_exits_0() {
     let out = colap(&["check", "tests/data/test_genite.md"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(stdout(&out), "");
-    assert_eq!(stderr(&out), "", "the trace must be off by default");
+    assert_eq!(stderr(&out), "", "a clean check writes nothing");
 }
 
 #[test]
@@ -47,7 +45,7 @@ fn check_reports_every_error_and_exits_1() {
         stdout(&out),
         format!(
             "{path}:6:5: error: duplicate field `x` in `a`; first at 5:5\n\
-             {path}:12:8: error: Expected one of BooleanFalse, BooleanTrue, LBracket, Semicolon, Identifier, Number, Reference, QuotedStringDouble, QuotedStringSingle, BlockString.\n\
+             {path}:12:8: error: Expected one of BooleanTrue, BooleanFalse, LBracket, Identifier, Number, Reference, QuotedStringDouble, QuotedStringSingle, BlockString, Semicolon.\n\
              {path}:21:5: error: duplicate entry `cl-1` in `claim`; first at 18:5\n"
         )
     );
@@ -241,15 +239,4 @@ fn generate_reports_findings_on_stderr_and_exits_1_on_errors() {
     assert_eq!(code(&out), 1);
     assert!(stderr(&out).contains("field-twice.md:6:5: error: duplicate field"));
     assert!(!Path::new(&dir).exists(), "nothing is written on errors");
-}
-
-#[test]
-fn trace_is_opt_in() {
-    // rustemo's trace exists in debug builds only.
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let out = colap(&["check", "--trace", "tests/data/test_minimal.md"]);
-    assert_eq!(code(&out), 0);
-    assert!(stderr(&out).contains("Parsing started"), "{}", stderr(&out));
 }

@@ -2,7 +2,7 @@
 //! cola's token vocabulary, for editors.
 //!
 //! An error-tolerant, **line-state** lexer over the grammar's terminals
-//! (`src/grammar/cola.rustemo`). cola is literate: prose, headings and
+//! (`src/grammar/cola.grammr`). cola is literate: prose, headings and
 //! fenced blocks interleave, and a line lexes differently depending on
 //! the fence it sits in — so the API threads a [`LineState`] from line
 //! to line instead of parsing the document (a full LR parse fails on
@@ -381,7 +381,7 @@ mod tests {
     /// the kinds this module names.
     #[test]
     fn lexer_covers_the_grammars_literal_terminals() {
-        let grammar = include_str!("grammar/cola.rustemo");
+        let grammar = include_str!("grammar/cola.grammr");
         assert!(grammar.contains("PluralKeyword: \"plural\""));
         let (t, _) = line_tokens("plural", LineState::BARE_COLA);
         assert_eq!(t[0].kind, TokenKind::Keyword);

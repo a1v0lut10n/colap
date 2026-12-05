@@ -22,12 +22,12 @@ generator = ["dep:handlebars", "dep:heck", "dep:serde_json", "dep:anyhow"]
 # The `colap` binary; `cargo install colap` has it by default.
 cli = ["generator", "dep:clap", "dep:env_logger", "dep:log"]
 
-# The library proper needs the first three: the parser, the schema
-# validator's patterns, and the temporal types' calendar. The rest are
-# behind the features above, so a crate that only reads, checks,
-# formats or validates documents builds none of them.
+# The library proper needs the first two: the schema validator's
+# patterns, and the temporal types' calendar. The parser is generated
+# at build time and depends on nothing. The rest are behind the
+# features above, so a crate that only reads, checks, formats or
+# validates documents builds none of them.
 [dependencies]
-rustemo = "0.9.1"
 regex = "1"
 chrono = "0.4"
 anyhow = { version = "1.0", optional = true }
@@ -38,8 +38,10 @@ heck = { version = "0.5.0", optional = true }
 handlebars = { version = "6.3.2", optional = true }
 serde_json = { version = "1.0", optional = true }
 
+# The parser generator: build.rs generates the parser of cola from
+# src/grammar/cola.grammr.
 [build-dependencies]
-rustemo-compiler = "0.9.1"
+grammr = "0.1"
 
 [[bin]]
 name = "colap"

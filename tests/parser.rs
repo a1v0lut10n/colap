@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Integration tests for the Cola parser: every fixture under
-//! `tests/data/` parses through the facade, and the raw rustemo parser
-//! still accepts a bare block.
-use colap::cola::ColaParser;
-use colap::rustemo::Parser;
+//! `tests/data/` parses through the facade, and the raw parser accepts
+//! a bare block.
 use std::path::Path;
 
 /// Helper to parse a file and assert success
@@ -64,8 +62,7 @@ fn test_genite_md() {
 
 #[test]
 fn raw_parser_accepts_a_bare_block() {
-    let ast = ColaParser::new()
-        .parse("llm plural llms: openai: field: \"value\";;")
+    let ast = colap::parser::parse("llm plural llms: openai: field: \"value\";;")
         .expect("bare cola parses");
-    assert_eq!(ast.map(|entities| entities.len()), Some(1));
+    assert_eq!(ast.len(), 1);
 }
